@@ -21,9 +21,9 @@ namespace ZombieGame
 
         public void Execute()
         {
+            _character.CalculateMovement();
             _character.CalculateSpeed();
             _character.ApplySprint();
-            _character.CalculateMovement();
         }
 
         #endregion

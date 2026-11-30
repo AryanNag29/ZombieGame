@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using LifelikeMotion.IKFootPlacement;
 using UnityEngine;
+using UnityEngine.InputSystem;
 
 namespace ZombieGame
 {
@@ -35,15 +36,16 @@ namespace ZombieGame
 
         [Header("Rotation")]
         [SerializeField] private float mouseSensitivity = 1.5f;
-        [SerializeField] private float mouseSmoothing = 0f;
-        [SerializeField] private float gamepadSmoothing = 0f;
-        [SerializeField] private float smoothing = 0f;
+        [SerializeField] private float mouseSmoothing = 10f;
+        [SerializeField] private float gamepadSmoothing = 10f;
+        [SerializeField] private float smoothing = 0.1f;
 
         private bool receiveInput = true;
         private bool isMoving = true;
         private float horizontal;
         private float vertical;
         [HideInInspector] public bool jumped;
+        private bool _isJumpPressed;
 
         private Vector3 velocity;
         private Vector3 ccPosition;
@@ -71,15 +73,25 @@ namespace ZombieGame
         {
             cc = GetComponent<CharacterController>();
             animator = GetComponent<Animator>();
+            if (animator == null) animator = GetComponentInChildren<Animator>();
+            if (_mainCamera == null) _mainCamera = Camera.main;
 
+            ccPosition = transform.position;
             transform.rotation = Quaternion.Euler(0f, -45f, 0f);
             rotation.y = transform.eulerAngles.y;
+
+            // if no ground layer is assigned, default to Everything so raycast always hits
+            if (_groundLayer == 0) _groundLayer = ~0;
 
             _moveCommand = new MoveCommand(this);
             _rotateCommand = new RotateCommand(this);
             _jumpCommand = new JumpCommand(this);
             _startSprintCommand = new SprintCommand(this, true);
             _stopSprintCommand = new SprintCommand(this, false);
+
+            // subscribe to Jump from new Input System
+            _playerActions.Player.Jump.started += ctx => _isJumpPressed = true;
+            _playerActions.Player.Jump.canceled += ctx => _isJumpPressed = false;
         }
 
         #endregion
@@ -99,7 +111,7 @@ namespace ZombieGame
 
         private void QueueCommands()
         {
-            if (Input.GetAxis("Jump") > 0 && !jumped)
+            if (_isJumpPressed && !jumped)
             {
                 _commandQueue.Enqueue(_jumpCommand);
             }
@@ -136,7 +148,7 @@ namespace ZombieGame
                 mouseX = _currentRotation.x;
                 mouseY = _currentRotation.z;
 
-                if (iKFootPlacement != null)
+                if (iKFootPlacement != null && cc != null)
                 {
                     iKFootPlacement.isGrounded = cc.isGrounded;
                 }
@@ -161,23 +173,28 @@ namespace ZombieGame
 
         public void CalculateMovement()
         {
+            if (cc == null) return;
+
             Vector3 _velocity = Vector3.zero;
             _velocity.z = vertical;
             _velocity.x = horizontal;
 
-            animator.SetFloat("Z", vertical);
-            animator.SetFloat("X", horizontal);
+            if (animator != null)
+            {
+                animator.SetFloat("Z", vertical);
+                animator.SetFloat("X", horizontal);
 
-            // idle animation
-            if (!_isMovementPressed)
-            {
-                animator.SetFloat("Z", 0);
-                animator.SetFloat("X", 0);
-                animator.SetBool("Movement Pressed", false);
-            }
-            else
-            {
-                animator.SetBool("Movement Pressed", true);
+                // idle animation
+                if (!_isMovementPressed)
+                {
+                    animator.SetFloat("Z", 0);
+                    animator.SetFloat("X", 0);
+                    animator.SetBool("Movement Pressed", false);
+                }
+                else
+                {
+                    animator.SetBool("Movement Pressed", true);
+                }
             }
 
             _velocity = Vector3.ClampMagnitude(_velocity, 1);
@@ -271,7 +288,7 @@ namespace ZombieGame
             _maxSpeed = sprintingSpeed;
             _accelerationFactor *= sprintMultiplier;
             _currentSpeed += _accelerationFactor * Time.deltaTime;
-            animator.speed = 1.5f;
+            if (animator != null) animator.speed = 1.5f;
         }
 
         public void ExecuteStopSprint()
@@ -284,16 +301,19 @@ namespace ZombieGame
                 _currentSpeed -= _deaccelerationFactor * Time.deltaTime;
             }
 
-            if (!isMoving)
+            if (cc != null)
             {
-                cc.transform.position = new Vector3(ccPosition.x, cc.transform.position.y, ccPosition.z);
-            }
-            else
-            {
-                ccPosition = cc.transform.position;
+                if (!isMoving)
+                {
+                    cc.transform.position = new Vector3(ccPosition.x, cc.transform.position.y, ccPosition.z);
+                }
+                else
+                {
+                    ccPosition = cc.transform.position;
+                }
             }
 
-            animator.speed = 1.5f;
+            if (animator != null) animator.speed = 1.0f;
         }
 
         #endregion
@@ -316,73 +336,66 @@ namespace ZombieGame
 
         public void ApplyRotation()
         {
-            if (gamepadSmoothing <= 0 && mouseSmoothing <= 0 && _isRotationPressed)
-            {
-                rotation.y += mouseX * mouseSensitivity;
-                rotationY_target = rotation.y;
-                rotationX_target += mouseX * mouseSensitivity;
-                rotationX_target = Mathf.Clamp(rotationX_target, -90, 90);
-                rotationX = rotationX_target;
-
-                float _rotation_Angle = rotationX_target / 90f;
-                animator.SetFloat("Rotation_Angle", _rotation_Angle);
-
-                Ray ray = _mainCamera.ScreenPointToRay(Input.mousePosition);
-                if (Physics.Raycast(ray, out RaycastHit hit, 200f, _groundLayer))
-                {
-                    Vector3 targetPostion = hit.point;
-                    Vector3 direction = targetPostion - transform.position;
-                    direction.y = 0;
-                    if (direction != Vector3.zero)
-                    {
-                        Quaternion targetRotation = Quaternion.LookRotation(direction, Vector3.up);
-                        Quaternion targetAngle = Quaternion.Euler(0f, targetRotation.eulerAngles.y, 0f);
-                        transform.rotation =
-                            Quaternion.Slerp(transform.rotation, targetAngle, Time.deltaTime * mouseSmoothing);
-                    }
-                }
-
-                if (_isRotationPressed)
-                {
-                    transform.rotation = Quaternion.LookRotation(_currentRotation, Vector3.up);
-                    transform.rotation =
-                        Quaternion.Slerp(transform.rotation, _SkewedRotaion(),
-                            Time.deltaTime * gamepadSmoothing);
-                }
-            }
-            else if (mouseSmoothing > 0 || (gamepadSmoothing > 0 && _isRotationPressed))
+            if (_isRotationPressed)
             {
                 rotationY_target += mouseX * mouseSensitivity;
                 rotationX_target += mouseX * mouseSensitivity;
                 rotationX_target = Mathf.Clamp(rotationX_target, -90, 90);
+            }
 
+            if (smoothing > 0f)
+            {
                 rotationX = Mathf.Lerp(rotationX, rotationX_target, Time.deltaTime / smoothing);
+            }
+            else
+            {
+                rotationX = rotationX_target;
+            }
+
+            if (animator != null)
+            {
                 float _rotation_Angle = rotationX / 90f;
                 animator.SetFloat("Rotation_Angle", _rotation_Angle);
+            }
 
-                Ray ray = _mainCamera.ScreenPointToRay(Input.mousePosition);
+            bool isGamepadActive = Gamepad.current != null && Gamepad.current.rightStick.ReadValue().sqrMagnitude > 0.1f;
+
+            if (isGamepadActive)
+            {
+                Quaternion targetRotation = _SkewedRotaion();
+                if (gamepadSmoothing > 0f)
+                {
+                    transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, Time.deltaTime * gamepadSmoothing);
+                }
+                else
+                {
+                    transform.rotation = targetRotation;
+                }
+                return;
+            }
+
+            if (_mainCamera != null && Mouse.current != null)
+            {
+                Vector2 mousePos = Mouse.current.position.ReadValue();
+                Ray ray = _mainCamera.ScreenPointToRay(mousePos);
                 if (Physics.Raycast(ray, out RaycastHit hit, 200f, _groundLayer))
                 {
-                    rotation.y = Mathf.Lerp(rotation.y, rotationY_target, Time.deltaTime / mouseSmoothing);
-                    Vector3 targetPostion = hit.point;
-                    Vector3 direction = targetPostion - transform.position;
-                    direction.y = 0;
+                    Vector3 targetPosition = hit.point;
+                    Vector3 direction = targetPosition - transform.position;
+                    direction.y = 0f;
                     if (direction != Vector3.zero)
                     {
                         Quaternion targetRotation = Quaternion.LookRotation(direction, Vector3.up);
                         Quaternion targetAngle = Quaternion.Euler(0f, targetRotation.eulerAngles.y, 0f);
-                        transform.rotation =
-                            Quaternion.Slerp(transform.rotation, targetAngle, Time.deltaTime * mouseSmoothing);
+                        if (mouseSmoothing > 0f)
+                        {
+                            transform.rotation = Quaternion.Slerp(transform.rotation, targetAngle, Time.deltaTime * mouseSmoothing);
+                        }
+                        else
+                        {
+                            transform.rotation = targetAngle;
+                        }
                     }
-                }
-
-                if (_isRotationPressed)
-                {
-                    rotation.y = Mathf.Lerp(rotation.y, rotationY_target, Time.deltaTime / gamepadSmoothing);
-                    transform.rotation = Quaternion.LookRotation(_currentRotation, Vector3.up);
-                    transform.rotation =
-                        Quaternion.Slerp(transform.rotation, _SkewedRotaion(),
-                            Time.deltaTime * gamepadSmoothing);
                 }
             }
         }
@@ -393,24 +406,12 @@ namespace ZombieGame
 
         private void OnDrawGizmos()
         {
-            if (_mainCamera == null) return;
+            if (_mainCamera == null || Mouse.current == null) return;
 
             Gizmos.color = Color.red;
-            Ray ray = _mainCamera.ScreenPointToRay(Input.mousePosition);
+            Ray ray = _mainCamera.ScreenPointToRay(Mouse.current.position.ReadValue());
             if (Physics.Raycast(ray, out RaycastHit hit, 200f, _groundLayer))
             {
-                rotation.y = Mathf.Lerp(rotation.y, rotationY_target, Time.deltaTime / mouseSmoothing);
-                Vector3 targetPostion = hit.point;
-                Vector3 direction = targetPostion - transform.position;
-                direction.y = 0;
-                if (direction != Vector3.zero)
-                {
-                    Quaternion targetRotation = Quaternion.LookRotation(direction, Vector3.up);
-                    Quaternion targetAngle = Quaternion.Euler(0f, targetRotation.eulerAngles.y, 0f);
-                    transform.rotation =
-                        Quaternion.Slerp(transform.rotation, targetAngle, Time.deltaTime * mouseSmoothing);
-                }
-
                 Gizmos.DrawLine(transform.position, hit.point);
             }
         }
